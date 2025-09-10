@@ -633,9 +633,10 @@ func setupThothMinimalRbacNotebook() notebookContext {
 
 // Add spec and metadata for Notebook objects with custom rbac proxy resources
 func setupThothRbacCustomResourcesNotebook() notebookContext {
-	// Too long name - shall be resolved via https://issues.redhat.com/browse/RHOAIENG-33609
-	// testNotebookName := "thoth-rbac-custom-resources-notebook-1"
-	testNotebookName := "thoth-custom-resources-notebook"
+	// The full HTTPRoute name (nb-<namespace>-<notebook>) exceeds 63 characters
+	// in both the Konflux and default local namespaces. The Notebook name itself
+	// stays below the threshold for a generated StatefulSet name.
+	const testNotebookName = "thoth-rbac-custom-resources-notebook-1"
 
 	testNotebook := &nbv1.Notebook{
 		TypeMeta: metav1.TypeMeta{},

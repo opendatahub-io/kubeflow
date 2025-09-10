@@ -133,6 +133,19 @@ func (tc *testContext) testNotebookHTTPRouteCreation(nbMeta *metav1.ObjectMeta) 
 		return fmt.Errorf("error getting HTTPRoute for Notebook %v: %v", nbMeta.Name, err)
 	}
 
+	// The route was found by Notebook labels above. For long names, verify that
+	// Kubernetes assigned a name from the controller's GenerateName prefix.
+	const maxHTTPRouteNameLength = 63
+	fullRouteName := "nb-" + nbMeta.Namespace + "-" + nbMeta.Name
+	if len(fullRouteName) > maxHTTPRouteNameLength {
+		prefix := nbHTTPRoute.GenerateName
+		if prefix == "" || !strings.HasPrefix(nbHTTPRoute.Name, prefix) ||
+			len(nbHTTPRoute.Name) <= len(prefix) || len(nbHTTPRoute.Name) > maxHTTPRouteNameLength {
+			return fmt.Errorf("expected a generated HTTPRoute name for Notebook %s/%s (full name %q); got name %q and generateName %q",
+				nbMeta.Namespace, nbMeta.Name, fullRouteName, nbHTTPRoute.Name, prefix)
+		}
+	}
+
 	// For HTTPRoute, we check if it exists and has the expected configuration
 	// HTTPRoute status is managed by the Gateway controller, not our notebook controller
 
