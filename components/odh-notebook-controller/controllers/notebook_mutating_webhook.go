@@ -210,7 +210,7 @@ func InjectKubeRbacProxy(notebook *nbv1.Notebook, kubeRbacProxyConfig KubeRbacPr
 		}
 		tlsArgs = resolved.Args
 	}
-	args := make([]string, 0, 11+len(tlsArgs))
+	args := make([]string, 0, 12+len(tlsArgs))
 	args = append(args,
 		"--secure-listen-address=0.0.0.0:"+strconv.Itoa(NotebookKubeRbacProxyPort),
 		"--upstream=http://127.0.0.1:"+strconv.Itoa(NotebookPort)+"/",
@@ -224,6 +224,12 @@ func InjectKubeRbacProxy(notebook *nbv1.Notebook, kubeRbacProxyConfig KubeRbacPr
 		"--auth-header-user-field-name=X-Auth-Request-User",
 		"--auth-header-groups-field-name=X-Auth-Request-Groups",
 	)
+	// RHOAIENG-103124: the productized kube-rbac-proxy image defaults --upstream-timeout to 30s
+	// and applies it as a request context deadline, which kills proxied WebSockets
+	// (JupyterLab terminals) every 30s; 0 disables it. On running notebooks the
+	// resulting pod-template change is deferred by maybeRestartRunningNotebook
+	// (like image bumps) and applied on the next stop/restart.
+	args = append(args, "--upstream-timeout=0")
 	args = append(args, tlsArgs...)
 
 	// https://pkg.go.dev/k8s.io/api/core/v1#Container

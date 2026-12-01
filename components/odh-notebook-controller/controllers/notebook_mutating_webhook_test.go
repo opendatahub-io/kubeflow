@@ -384,6 +384,9 @@ var _ = Describe("kube-rbac-proxy Resource Configuration Integration", func() {
 			Expect(kubeRbacProxyContainer.Image).To(Equal(kubeRbacProxyImage))
 			Expect(kubeRbacProxyContainer.ImagePullPolicy).To(Equal(corev1.PullAlways))
 
+			// Verify the upstream timeout is disabled (RHOAIENG-103124: keeps WebSockets alive)
+			Expect(kubeRbacProxyContainer.Args).To(ContainElement("--upstream-timeout=0"))
+
 			// Verify default resources are applied
 			Expect(kubeRbacProxyContainer.Resources.Requests.Cpu().String()).To(Equal("100m"))
 			Expect(kubeRbacProxyContainer.Resources.Requests.Memory().String()).To(Equal("64Mi"))
@@ -652,7 +655,8 @@ var _ = Describe("kube-rbac-proxy Resource Configuration Integration", func() {
 
 			// Verify args were completely replaced (not appended)
 			Expect(kubeRbacProxyContainer.Args).ToNot(ContainElement("--old-arg=value"))
-			Expect(len(kubeRbacProxyContainer.Args)).To(BeNumerically(">", 5)) // Should have full kube-rbac-proxy arg set
+			Expect(len(kubeRbacProxyContainer.Args)).To(BeNumerically(">", 5))             // Should have full kube-rbac-proxy arg set
+			Expect(kubeRbacProxyContainer.Args).To(ContainElement("--upstream-timeout=0")) // RHOAIENG-103124
 
 			// Verify ports were replaced with kube-rbac-proxy port
 			Expect(kubeRbacProxyContainer.Ports).To(HaveLen(1))
