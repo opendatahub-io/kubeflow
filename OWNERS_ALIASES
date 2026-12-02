@@ -1,0 +1,17 @@
+# Prow aliases. Referenced by per-directory OWNERS files; see
+# .github/workflows/OWNERS for the API contract configuration.
+aliases:
+  workbenches-approvers:
+    - andyatmiami
+    - caponetto
+    - harshad16
+    - jesuino
+    - jstourac
+    - paulovmr
+  workbenches-reviewers:
+    - andyatmiami
+    - caponetto
+    - harshad16
+    - jesuino
+    - jstourac
+    - paulovmr
