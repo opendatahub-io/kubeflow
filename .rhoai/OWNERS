@@ -1,0 +1,5 @@
+# API contract descriptor changes need contract-owner review.
+approvers:
+  - workbenches-approvers
+reviewers:
+  - workbenches-reviewers
