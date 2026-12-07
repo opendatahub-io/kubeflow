@@ -12,7 +12,7 @@ jobs:
   sync:
     uses: ./.github/workflows/sync-via-pr.yaml
     secrets:
-      GHA_SECRET_PAT: ${{ secrets.GHA_SECRET_PAT }}
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
     permissions:
       contents: write
     with:
