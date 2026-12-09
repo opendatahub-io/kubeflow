@@ -26,10 +26,9 @@ on:
         required: true
         type: string
     secrets:
-      APP_PRIVATE_KEY:
-        description: "Private key of the GitHub App used to mint short-lived tokens for opening/refreshing sync PRs"
+      GHA_SECRET_PAT:
+        description: "PAT used to open/refresh sync PRs so pull_request CI runs"
         required: true
-      # APP_CLIENT_ID comes from the repository/organization variable `vars.APP_CLIENT_ID`.
 
 # Serialize runs that share a merge branch so prepare/restore cannot race.
 concurrency:
@@ -53,15 +52,15 @@ jobs:
       ahead: ${{ steps.check.outputs.ahead }}
       open_pr: ${{ steps.check.outputs.open_pr }}
     steps:
-    # Fail before prepare/sync so a missing GitHub App cannot leave a stranded sync tip.
-    - name: Generate GitHub App token
-      id: app-token
-      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-      with:
-        client-id: ${{ vars.APP_CLIENT_ID }}
-        private-key: ${{ secrets.APP_PRIVATE_KEY }}
-        # Read-only is enough here: this job only runs `gh pr list`.
-        permission-pull-requests: read
+    # Fail before prepare/sync so a missing PAT cannot leave a stranded sync tip.
+    - name: Require GHA_SECRET_PAT
+      env:
+        GH_TOKEN: ${{ secrets.GHA_SECRET_PAT }}
+      run: |
+        if [[ -z "$GH_TOKEN" ]]; then
+          echo "::error::Repository Actions secret GHA_SECRET_PAT is not configured (or empty). Add a PAT with contents + pull-requests access so sync can open PRs that trigger pull_request CI. Without it, prepare/sync would push a merge branch and create-pr would fail."
+          exit 1
+        fi
 
     - name: Checkout repository
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,8 +70,8 @@ jobs:
     - name: Check if source has new commits not in target
       id: check
       env:
-        # App token so gh pr list works even if GITHUB_TOKEN lacks pull-requests:read.
-        GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        # PAT so gh pr list works even if GITHUB_TOKEN lacks pull-requests:read.
+        GH_TOKEN: ${{ secrets.GHA_SECRET_PAT }}
       run: |
         echo "ahead=0" >> "$GITHUB_OUTPUT"
         echo "open_pr=false" >> "$GITHUB_OUTPUT"
@@ -198,31 +197,31 @@ jobs:
         )
       )
     runs-on: ubuntu-latest
-    # App token authenticates gh/git; do not also grant GITHUB_TOKEN write.
+    # PAT authenticates gh/git; do not also grant GITHUB_TOKEN write.
     permissions: {}
     env:
+      # PAT so PR open/update events trigger pull_request CI (GITHUB_TOKEN cannot).
+      GH_TOKEN: ${{ secrets.GHA_SECRET_PAT }}
       PR_TITLE: ${{ inputs.pr_title }}
       # Defined as an input/env so backticks are plain YAML characters, avoiding
       # heredoc-inside-run indentation issues that break YAML parsing.
       PR_BODY: ${{ inputs.pr_body }}
       OPEN_PR_ONLY: ${{ needs.check.outputs.open_pr }}
     steps:
-    - name: Generate GitHub App token
-      id: app-token
-      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-      with:
-        client-id: ${{ vars.APP_CLIENT_ID }}
-        private-key: ${{ secrets.APP_PRIVATE_KEY }}
+    - name: Require GHA_SECRET_PAT
+      run: |
+        if [[ -z "$GH_TOKEN" ]]; then
+          echo "::error::Repository Actions secret GHA_SECRET_PAT is not configured (or empty). Cannot open or refresh the sync PR."
+          exit 1
+        fi
 
     - name: Checkout repository
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0
-        token: ${{ steps.app-token.outputs.token }}
+        token: ${{ secrets.GHA_SECRET_PAT }}
 
     - name: Open or reuse pull request
-      env:
-        GH_TOKEN: ${{ steps.app-token.outputs.token }}
       run: |
         BACKUP_REF="refs/sync-backup/${MERGE_BRANCH//\//-}"
         # Drop the prepare backup ref if present; sync pushed a new tip successfully.
@@ -239,7 +238,7 @@ jobs:
 
         if [[ -n "$EXISTING" ]]; then
           # sync-branches pushed with GITHUB_TOKEN, which does not re-trigger CI on
-          # an existing PR. Push an empty commit with the App token so checks re-run.
+          # an existing PR. Push an empty commit with the PAT so checks re-run.
           # Skip the empty commit when we only came here to open a missing PR.
           if [[ "$OPEN_PR_ONLY" != "true" ]]; then
             git fetch origin "$MERGE_BRANCH"
