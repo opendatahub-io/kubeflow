@@ -14,6 +14,9 @@ updates:
     exclude-paths:
       - ".github/workflows/tls-lint.yml"
       - ".github/workflows/semgrep-tls.yml"
+      # Regenerate these Fullsend-managed workflows when upgrading github.fullsend_ref in repos.yaml.
+      - ".github/workflows/fullsend.yaml"
+      - ".github/workflows/prioritize.yml"
 
   # Security update PRs only. `open-pull-requests-limit: 0` disables version
   # updates; the `ignore.update-types` rules do the same and do not apply to
