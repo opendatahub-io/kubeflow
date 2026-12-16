@@ -1,23 +1,22 @@
 approvers:
-  - andyatmiami
-  - caponetto
+  - adrielparedes
   - harshad16
   - jesuino
   - jstourac
-  - paulovmr
 
 reviewers:
-  - andyatmiami
-  - caponetto
+  - adrielparedes
   - harshad16
   - jesuino
   - jstourac
-  - paulovmr
 
 emeritus_approvers:
+  - andyatmiami
   - atheo89
+  - caponetto
   - jiridanek
   - LavLas
+  - paulovmr
   - VaishnaviHire
 
 emeritus_reviewers:
