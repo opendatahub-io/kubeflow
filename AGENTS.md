@@ -191,8 +191,9 @@ make undeploy-base                                      # Undeploy base only
 
 ## Conventions
 
-- Go version is kept in sync across all `go.mod` files, Dockerfiles, and
-  downstream Konflux Dockerfiles.
+- For Go patch bumps, use `./ci/bump-go-mod-go-version.sh` from the repo root.
+  For minor or major upgrades and downstream Konflux Dockerfile updates, see
+  [DEPENDENCIES.md](./DEPENDENCIES.md).
 - Generated code (`zz_generated.deepcopy.go`) is regenerated via
   `bash ci/generate_code.sh` — always commit the results.
 - OWNERS file (Prow-style) controls review assignment; PRs require 2 reviews

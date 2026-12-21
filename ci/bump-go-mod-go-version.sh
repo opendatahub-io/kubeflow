@@ -63,6 +63,38 @@ version_gt() {
   '
 }
 
+sync_lint_hook_go_version() {
+  local module_dir="$1"
+  local hook_id="golangci-lint-${module_dir##*/}"
+  local config=".pre-commit-config.yaml"
+  local version tmp_config
+
+  version="$(awk '/^go /{print $2; exit}' "${module_dir}/go.mod")"
+  tmp_config="$(mktemp)"
+  if ! awk -v hook_id="${hook_id}" -v version="${version}" '
+    $1 == "-" && $2 == "id:" { in_hook = ($3 == hook_id) }
+    in_hook && $1 == "language_version:" {
+      updated += sub(/language_version:[[:space:]]+[^[:space:]#]+/,
+                     "language_version: \047" version "\047")
+    }
+    { print }
+    END { if (updated != 1) exit 1 }
+  ' "${config}" > "${tmp_config}"; then
+    rm -f "${tmp_config}"
+    echo "Unable to update the Go version for ${hook_id} in ${config}." >&2
+    return 1
+  fi
+
+  if cmp -s "${config}" "${tmp_config}"; then
+    rm -f "${tmp_config}"
+    return 0
+  fi
+
+  mv "${tmp_config}" "${config}"
+  updated_any="true"
+  echo "${config}: synced ${hook_id} to Go ${version}."
+}
+
 release_json="$(curl -fsSL "${GO_RELEASES_URL}")"
 updated_any="false"
 declare -a updated_module_dirs=()
@@ -186,6 +218,12 @@ if [[ "${updated_any}" == "true" ]]; then
     )
   done
 fi
+
+# pre-commit runs these hooks with GOTOOLCHAIN=local. Reconcile the pins
+# even if a previous run changed the directives but stopped before this step.
+for module_dir in components/notebook-controller components/odh-notebook-controller; do
+  sync_lint_hook_go_version "${module_dir}"
+done
 
 if [[ "${updated_any}" == "true" ]]; then
   echo "updated=true" >> "${GITHUB_OUTPUT:-/dev/null}"
