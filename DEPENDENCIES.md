@@ -11,6 +11,23 @@ Upgrading the Go version should be done in a separate PR to isolate the changes 
 > It contains a customized FIPS-compatible version of Go, that however lags behind the latest upstream Go version.
 > Always use a Go version that has a supporting go-toolset image available.
 
+### Patch upgrades within the current Go series
+
+Run `./ci/bump-go-mod-go-version.sh` from the repository root. It selects
+the newest patch in each module's current Go series that has a matching
+Red Hat `ubi9/go-toolset` tag. It updates the `go.mod` directives and the
+affected controllers' pre-commit lint hook pins, then leaves the Dockerfile
+tags on the current minor series. It also runs `go mod tidy` for updated
+modules that have a `go.sum`. A rerun can repair stale hook pins even if
+no Go directives need updating.
+
+The [Go directive updater workflow](.github/workflows/go-directive-updater.yaml)
+runs the same script weekly and opens or updates a PR when there are changes.
+For a manual run, review the diff and run the affected controller tests before
+opening a PR.
+
+### Minor or major Go upgrades
+
 1. Begin by reading [Go release notes](https://go.dev/doc/devel/release) to identify potential incompatibilities.
 
 2. Update the Go version in the following files:
