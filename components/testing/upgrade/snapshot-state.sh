@@ -9,6 +9,45 @@ NOTEBOOKS_CSV="${NOTEBOOKS_CSV:-upgrade-running,upgrade-auth-running,upgrade-sto
 STOPPED_NOTEBOOK_NAME="${STOPPED_NOTEBOOK_NAME:-upgrade-stopped}"
 CONTROLLER_NAMESPACE="${CONTROLLER_NAMESPACE:-opendatahub}"
 
+controller_logs() {
+  local namespace="$1" app="$2" selector="app=$2"
+  if [[ -n "${UPGRADE_TARGET_ID:-}" ]]; then
+    selector+=",upgrade-test-run=${UPGRADE_TARGET_ID}"
+  fi
+  kubectl -n "${namespace}" logs -l "${selector}" -c manager --tail=-1 --request-timeout=15s
+}
+
+capture_controller_logs() {
+  local namespace="$1" app="$2" file="$3"
+  if ! controller_logs "${namespace}" "${app}" > "${file}"; then
+    # Do not let a partial capture pass strict validation.
+    rm -f "${file}"
+  fi
+}
+
+logs_show_notebooks_reconciled() {
+  local namespace="$1" notebooks_csv="$2"
+  jq -Ren --arg ns "${namespace}" --arg notebooks "${notebooks_csv}" '
+    [inputs | fromjson? | objects |
+      select(.msg == "Notebook reconciliation completed" and .namespace == $ns) |
+      .name] as $seen |
+    (($notebooks | split(",")) - $seen) == []'
+}
+
+wait_for_controller_reconciliation() {
+  local namespace="$1" app="$2" notebooks_csv="$3"
+  local deadline=$((SECONDS + 120)) logs
+  while (( SECONDS < deadline )); do
+    if logs="$(controller_logs "${namespace}" "${app}" 2>/dev/null)" &&
+      logs_show_notebooks_reconciled "${WORKLOAD_NAMESPACE}" "${notebooks_csv}" <<< "${logs}" >/dev/null; then
+      return 0
+    fi
+    sleep 2
+  done
+  echo "Timed out waiting for target ${app} to reconcile ${WORKLOAD_NAMESPACE}: ${notebooks_csv}" >&2
+  return 1
+}
+
 snapshot_state() {
   local snapshot_dir="${ARTIFACTS_DIR}/${SNAPSHOT_NAME}"
   mkdir -p "${snapshot_dir}"
@@ -19,12 +58,12 @@ snapshot_state() {
   kubectl -n "${WORKLOAD_NAMESPACE}" get networkpolicies -o json > "${snapshot_dir}/networkpolicies.json"
   kubectl -n "${CONTROLLER_NAMESPACE}" get httproutes.gateway.networking.k8s.io -o json > "${snapshot_dir}/httproutes.json" || true
   kubectl -n opendatahub get deploy -o json > "${snapshot_dir}/opendatahub-deployments.json"
-  kubectl -n opendatahub logs -l app=odh-notebook-controller --tail=-1 > "${snapshot_dir}/odh-controller.log" || true
-  if kubectl get namespace kubeflow >/dev/null 2>&1; then
-    kubectl logs -n kubeflow -l app=notebook-controller --tail=-1 > "${snapshot_dir}/kf-controller.log" || true
-  else
-    kubectl logs -n opendatahub -l app=notebook-controller --tail=-1 > "${snapshot_dir}/kf-controller.log" || true
+  local kf_namespace=kubeflow
+  if [[ "${MODE:-kind}" == "openshift" ]]; then
+    kf_namespace=opendatahub
   fi
+  capture_controller_logs opendatahub odh-notebook-controller "${snapshot_dir}/odh-controller.log"
+  capture_controller_logs "${kf_namespace}" notebook-controller "${snapshot_dir}/kf-controller.log"
   kubectl get events -A --sort-by=.metadata.creationTimestamp > "${snapshot_dir}/events.txt" || true
 
   local pod_snapshot="${snapshot_dir}/pod-invariants.tsv"

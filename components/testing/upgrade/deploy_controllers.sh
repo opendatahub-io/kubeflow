@@ -96,13 +96,23 @@ controller_image_pull_policy() {
   fi
 }
 
-set_controller_image_pull_policy() {
+configure_controller_deployment() {
   local mode="$1" image="$2" policy
   policy="$(controller_image_pull_policy "${mode}" "${image}")"
   kustomize edit add patch --kind Deployment --patch "$(printf '%s\n' \
     'apiVersion: apps/v1' 'kind: Deployment' 'metadata:' '  name: manager' \
     'spec:' '  template:' '    spec:' '      containers:' \
     '      - name: manager' "        imagePullPolicy: ${policy}")"
+  if [[ -n "${UPGRADE_TARGET_ID:-}" ]]; then
+    # Tag only the target Pods and enable structured completion logs. Keep the
+    # overlay's existing args (including metrics and proxy settings).
+    kustomize edit add patch --kind Deployment --patch "$(printf '%s\n' \
+      'apiVersion: apps/v1' 'kind: Deployment' 'metadata:' '  name: manager' \
+      'spec:' '  template:' '    metadata:' '      labels:' \
+      "        upgrade-test-run: ${UPGRADE_TARGET_ID}" \
+      '    spec:' '      containers:' '      - name: manager' '        command:' \
+      '        - /manager' '        - --zap-encoder=json' '        - --zap-log-level=debug')"
+  fi
 }
 
 render_and_apply_kf_kind() {
@@ -113,7 +123,7 @@ render_and_apply_kf_kind() {
   (
     cd "${tmp}/config/overlays/kubeflow"
     kustomize edit set image "ghcr.io/kubeflow/kubeflow/notebook-controller=${image}"
-    set_controller_image_pull_policy kind "${image}"
+    configure_controller_deployment kind "${image}"
     kustomize build . | kubectl apply -f -
   )
   rm -rf "${tmp}"
@@ -128,7 +138,7 @@ render_and_apply_kf_openshift() {
     "${tmp}/config/overlays/openshift/params.env"
   (
     cd "${tmp}/config/overlays/openshift"
-    set_controller_image_pull_policy openshift "${image}"
+    configure_controller_deployment openshift "${image}"
     kustomize build . | kubectl apply -f -
   )
   rm -rf "${tmp}"
@@ -149,7 +159,7 @@ render_and_apply_odh() {
   fi
   (
     cd "${tmp}/config/overlays/odh"
-    set_controller_image_pull_policy "${mode}" "${image}"
+    configure_controller_deployment "${mode}" "${image}"
     kustomize build . | kubectl apply -f -
   )
   rm -rf "${tmp}"
@@ -176,7 +186,7 @@ wait_for_controllers() {
   if [[ "${mode}" == "kind" ]]; then
     wait_for_controller_image kubeflow notebook-controller-deployment "${kf_image}"
   else
-    wait_for_controller_image opendatahub deployment "${kf_image}"
+    wait_for_controller_image opendatahub notebook-controller-deployment "${kf_image}"
   fi
   wait_for_controller_image opendatahub odh-notebook-controller-manager "${odh_image}"
 }

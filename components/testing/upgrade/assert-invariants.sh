@@ -73,9 +73,10 @@ assert_stopped_notebook_stayed_stopped() {
   [[ -n "${stopped_after}" && "${stopped_after}" != "${lock_annotation}" ]] \
     || fail "stopped notebook annotation is transient or missing after upgrade (got: ${stopped_after:-<empty>})"
 
-  if kubectl -n "${WORKLOAD_NAMESPACE}" get pod "${STOPPED_NOTEBOOK_NAME}-0" >/dev/null 2>&1; then
-    fail "stopped notebook pod ${STOPPED_NOTEBOOK_NAME}-0 exists after upgrade"
-  fi
+  local pod
+  pod="$(kubectl -n "${WORKLOAD_NAMESPACE}" get pod "${STOPPED_NOTEBOOK_NAME}-0" --ignore-not-found -o name)" \
+    || { fail "unable to check stopped notebook pod ${STOPPED_NOTEBOOK_NAME}-0"; return 1; }
+  [[ -z "${pod}" ]] || fail "stopped notebook pod ${STOPPED_NOTEBOOK_NAME}-0 exists after upgrade"
 }
 
 assert_resources_present_for_auth_notebook() {
@@ -94,11 +95,11 @@ assert_resources_present_for_auth_notebook() {
 
 assert_controllers_healthy() {
   kubectl -n opendatahub rollout status deployment/odh-notebook-controller-manager --timeout=120s >/dev/null
-  if kubectl -n kubeflow get deployment/notebook-controller-deployment >/dev/null 2>&1; then
-    kubectl -n kubeflow rollout status deployment/notebook-controller-deployment --timeout=120s >/dev/null
-  else
-    kubectl -n opendatahub rollout status deployment/deployment --timeout=120s >/dev/null
+  local kf_namespace=kubeflow
+  if [[ "${MODE:-kind}" == "openshift" ]]; then
+    kf_namespace=opendatahub
   fi
+  kubectl -n "${kf_namespace}" rollout status deployment/notebook-controller-deployment --timeout=120s >/dev/null
 }
 
 assert_logs() {
@@ -107,10 +108,12 @@ assert_logs() {
   local pattern='(panic|fatal|segmentation fault|admission webhook.*error|reconcile.*error)'
 
   if [[ "${STRICT_LOGS}" == "true" ]]; then
-    if [[ -f "${odh_log}" ]] && grep -Eqi "${pattern}" "${odh_log}"; then
+    [[ -s "${odh_log}" ]] || { fail "strict log check: ODH controller log missing or empty"; return 1; }
+    [[ -s "${kf_log}" ]] || { fail "strict log check: KF controller log missing or empty"; return 1; }
+    if grep -Eqi "${pattern}" "${odh_log}"; then
       fail "strict log check matched failure pattern in ODH controller log"
     fi
-    if [[ -f "${kf_log}" ]] && grep -Eqi "${pattern}" "${kf_log}"; then
+    if grep -Eqi "${pattern}" "${kf_log}"; then
       fail "strict log check matched failure pattern in KF controller log"
     fi
   fi

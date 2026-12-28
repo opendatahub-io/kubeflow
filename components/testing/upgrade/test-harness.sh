@@ -101,11 +101,117 @@ expect_failure 'pod startTime changed' "${assert_pod[@]}"
 write_pod after pod-uid "${start}" 1
 expect_failure 'pod restart count increased' "${assert_pod[@]}"
 
-assert_stopped=(bash -c 'source ./assert-invariants.sh; kubectl() { return 1; }; assert_stopped_notebook_stayed_stopped')
+assert_stopped=(bash -c '
+  source ./assert-invariants.sh
+  kubectl() {
+    [[ "$*" == *"--ignore-not-found -o name"* ]] || return 2
+    case "${POD_RESULT:-absent}" in
+      error) return 1 ;;
+      present) echo pod/upgrade-stopped-0 ;;
+    esac
+  }
+  assert_stopped_notebook_stayed_stopped
+')
 printf 'true' > "${ARTIFACTS_DIR}/before/stopped-annotation.txt"
 printf '%s' "${start}" > "${ARTIFACTS_DIR}/after/stopped-annotation.txt"
 "${assert_stopped[@]}"
+expect_failure 'unable to check stopped notebook pod' env POD_RESULT=error "${assert_stopped[@]}"
+expect_failure 'exists after upgrade' env POD_RESULT=present "${assert_stopped[@]}"
 printf 'odh-notebook-controller-lock' > "${ARTIFACTS_DIR}/after/stopped-annotation.txt"
 expect_failure 'annotation is transient or missing after upgrade' "${assert_stopped[@]}"
+
+bash -c '
+  source ./seed-workbenches.sh
+  state_file="${ARTIFACTS_DIR}/stop-reads"
+  patches_file="${ARTIFACTS_DIR}/stop-patches"
+  echo 0 > "${state_file}"
+  : > "${patches_file}"
+  kubectl() {
+    case "$*" in
+      *"get notebook"*)
+        read -r reads < "${state_file}"
+        echo "$((reads + 1))" > "${state_file}"
+        case "${reads}" in
+          0) echo "${RECONCILIATION_LOCK_ANNOTATION}" ;;
+          1|2) : ;; # The first patch is cleared by reconciliation.
+          *) echo true ;;
+        esac
+        ;;
+      *"patch notebook"*) echo patch >> "${patches_file}" ;;
+      *"get statefulset"*) echo 0 ;;
+      *"get pod"*) [[ "$*" == *"--ignore-not-found -o name"* ]] ;;
+    esac
+  }
+  sleep() { :; }
+  wait_for_notebook_statefulset_stopped upgrade-stopped 20 seed
+  [[ $(wc -l < "${patches_file}") == 2 ]]
+'
+
+strict_logs=(env STRICT_LOGS=true bash -c 'source ./assert-invariants.sh; assert_logs')
+expect_failure 'ODH controller log missing or empty' "${strict_logs[@]}"
+printf 'controller started\n' > "${ARTIFACTS_DIR}/after/odh-controller.log"
+: > "${ARTIFACTS_DIR}/after/kf-controller.log"
+expect_failure 'KF controller log missing or empty' "${strict_logs[@]}"
+printf 'controller started\n' > "${ARTIFACTS_DIR}/after/kf-controller.log"
+"${strict_logs[@]}"
+printf 'reconcile error\n' >> "${ARTIFACTS_DIR}/after/kf-controller.log"
+expect_failure 'matched failure pattern in KF controller log' "${strict_logs[@]}"
+
+source ./snapshot-state.sh
+(
+  controller_logs() { echo 'partial controller log'; return 1; }
+  capture_controller_logs kubeflow notebook-controller "${ARTIFACTS_DIR}/partial.log"
+  [[ ! -e "${ARTIFACTS_DIR}/partial.log" ]]
+)
+ns=upgrade-notebooks
+reconciled() {
+  logs_show_notebooks_reconciled "$ns" 'plain,auth,stopped' <<EOF
+{"msg":"Notebook reconciliation completed","namespace":"$ns","name":"plain"}
+{"msg":"Notebook reconciliation completed","namespace":"$ns","name":"auth"}
+not JSON
+{"msg":"$1","namespace":"$2","name":"stopped"}
+EOF
+}
+reconciled 'Notebook reconciliation completed' "$ns" >/dev/null
+expect_failure '' reconciled 'Reconciliation loop started' "$ns"
+expect_failure '' reconciled 'Notebook reconciliation completed' other-namespace
+
+for fixture_mode in create reuse; do
+  (
+    source ./cluster_kind.sh
+    export KUBECONFIG="${ARTIFACTS_DIR}/unrelated"
+    configure_kind_provider() { :; }
+    require_kind_dependencies() { :; }
+    kind() {
+      if [[ "$*" == 'get clusters' ]]; then
+        if [[ "${fixture_mode}" == reuse ]]; then
+          echo "${KIND_CLUSTER_NAME}"
+        fi
+        return 0
+      fi
+      [[ "${KUBECONFIG}" != "${ARTIFACTS_DIR}/unrelated" && "$*" == *"--kubeconfig ${KUBECONFIG}" ]]
+      printf '%s\n' "$*" >> "${ARTIFACTS_DIR}/kind-${fixture_mode}.txt"
+    }
+    ensure_kind_cluster
+    grep -q "^export kubeconfig --name ${KIND_CLUSTER_NAME} " "${ARTIFACTS_DIR}/kind-${fixture_mode}.txt"
+    rm -rf "${KIND_KUBECONFIG_DIR}"
+  )
+done
+
+expect_failure 'cannot enumerate clusters' bash -c '
+  source ./cluster_kind.sh
+  trap '\''rm -rf "${KIND_KUBECONFIG_DIR:-}"'\'' EXIT
+  configure_kind_provider() { :; }
+  require_kind_dependencies() { :; }
+  kind() {
+    if [[ "$*" == "get clusters" ]]; then
+      echo "cannot enumerate clusters" >&2
+      return 1
+    fi
+    echo "attempted to create or export a cluster after a failed listing" >&2
+    return 0
+  }
+  ensure_kind_cluster
+'
 
 echo 'Upgrade harness checks passed'

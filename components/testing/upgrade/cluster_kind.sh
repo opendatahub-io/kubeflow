@@ -74,21 +74,22 @@ require_kind_dependencies() {
   done
 }
 
-kind_cluster_exists() {
-  configure_kind_provider
-  kind get clusters 2>/dev/null | grep -Fx "${KIND_CLUSTER_NAME}" >/dev/null 2>&1
-}
-
 ensure_kind_cluster() {
   configure_kind_provider
   require_kind_dependencies
 
-  if kind_cluster_exists; then
+  # Never mutate the user's kubeconfig or use its current context in KinD mode.
+  KIND_KUBECONFIG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/upgrade-kubeconfig-XXXXXX")"
+  export KUBECONFIG="${KIND_KUBECONFIG_DIR}/config"
+  local clusters
+  clusters="$(kind get clusters)" || return 1
+  if grep -Fxq "${KIND_CLUSTER_NAME}" <<< "${clusters}"; then
     echo "[kind] Reusing existing cluster '${KIND_CLUSTER_NAME}'"
   else
     echo "[kind] Creating cluster '${KIND_CLUSTER_NAME}'"
-    kind create cluster --name "${KIND_CLUSTER_NAME}" --config "${KIND_CONFIG}"
+    kind create cluster --name "${KIND_CLUSTER_NAME}" --config "${KIND_CONFIG}" --kubeconfig "${KUBECONFIG}"
   fi
+  kind export kubeconfig --name "${KIND_CLUSTER_NAME}" --kubeconfig "${KUBECONFIG}"
 }
 
 load_image_into_kind_if_local() {

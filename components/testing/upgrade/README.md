@@ -17,7 +17,9 @@ The test performs:
 3. workload seeding (running notebook, auth-injected running notebook, stopped notebook)
 4. pre-upgrade snapshot capture
 5. target controller rollout
-6. post-upgrade snapshot capture
+6. wait for both target controllers to log successful reconciliation of each
+   seeded notebook, then wait for the StatefulSets to converge and capture the
+   post-upgrade snapshot
 7. machine-checkable invariants:
    - running notebook pods are not recreated (UID/start time unchanged)
    - running notebook pods do not increase restart count
@@ -27,7 +29,8 @@ The test performs:
    - the auth notebook has its StatefulSet, Service, HTTPRoute, and current
      ingress NetworkPolicies (a legacy `-oauth-np` alone does not satisfy the check)
    - each controller rolls out with the requested image in both phases
-   - optional strict log pattern checks
+   - optional strict log checks that require both controller logs to be
+     successfully captured and non-empty before scanning for error patterns
 
 ## What This Does Not Cover
 
@@ -87,8 +90,12 @@ images and pull policies for each phase. Both use the proxy image pinned in
 
 Prerequisites:
 
-- `kubectl`, `kustomize`, `kind`, `podman` (or Docker), `openssl`, `curl`, `sha256sum`, `grep`, `make`
+- `kubectl`, `kustomize`, `kind`, `podman` (or Docker), `openssl`, `curl`,
+  `sha256sum`, `jq`, `grep`, `make`
 - for OpenShift mode: `oc`, logged-in cluster, and a registry you can push to
+
+KinD mode uses a temporary kubeconfig for the named test cluster, even when
+reusing a cluster. It does not modify or use your current context.
 
 KinD provider: the harness uses Docker when `docker info` works; otherwise it sets
 `KIND_EXPERIMENTAL_PROVIDER=podman`. On Podman-only hosts, ensure the socket is up:
@@ -157,7 +164,10 @@ bash components/testing/upgrade/run-upgrade-test.sh \
   --target-odh-image localhost/odh-notebook-controller:upgrade-test
 ```
 
-Passing `--target-*` **without** `--build-targets` skips the image build (CI path and fast local iterations).
+Passing `--target-*` **without** `--build-targets` skips the image build (CI path
+and fast local iterations). Prebuilt targets must include the debug-level
+`Notebook reconciliation completed` message in both controllers so the harness
+can distinguish target reconciliation from state left by the baseline.
 
 ### OpenShift
 
@@ -191,7 +201,8 @@ Workflow file:
 Behavior:
 
 - stock runner Podman with `runc` runtime (matches integration CI)
-- builds target controller images with `docker-build-no-test` (+ GHCR build cache)
+- builds local target controller images with `docker-build-no-test`; no registry
+  credentials or package permissions are needed
 - runs cluster-free harness tests with `bash components/testing/upgrade/test-harness.sh`
 - runs KinD-based upgrade tests from the published target-branch baseline to the
   images built for the PR, without rebuilding them in the harness

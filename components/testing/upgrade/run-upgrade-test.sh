@@ -30,6 +30,8 @@ if [[ -z "${CERT_DIR:-}" ]]; then
   CERT_DIR_OWNED="true"
 fi
 CURRENT_STAGE="init"
+CLUSTER_SELECTED="false"
+KIND_KUBECONFIG_DIR=""
 BUILT_TARGETS="false"
 
 usage() {
@@ -153,6 +155,8 @@ collect_failure_debug_artifacts() {
     echo "mode=${MODE}"
   } > "${debug_dir}/failure-context.txt"
 
+  # Setup/build failures can occur before a cluster has been selected.
+  [[ "${CLUSTER_SELECTED}" == "true" ]] || return 0
   kubectl get ns -o wide > "${debug_dir}/namespaces.txt" 2>&1 || true
   kubectl get events -A --sort-by=.metadata.creationTimestamp > "${debug_dir}/events.txt" 2>&1 || true
   kubectl get mutatingwebhookconfigurations.admissionregistration.k8s.io -o yaml > "${debug_dir}/mutating-webhooks.yaml" 2>&1 || true
@@ -345,6 +349,7 @@ prepare_environment() {
   local resolved_mode="$1"
   if [[ "${resolved_mode}" == "kind" ]]; then
     ensure_kind_cluster
+    CLUSTER_SELECTED="true"
     install_kind_prereqs
     load_image_into_kind_if_local "${BASELINE_KF_IMAGE}"
     load_image_into_kind_if_local "${BASELINE_ODH_IMAGE}"
@@ -352,6 +357,7 @@ prepare_environment() {
     load_image_into_kind_if_local "${TARGET_ODH_IMAGE}"
   else
     ensure_logged_in_openshift
+    CLUSTER_SELECTED="true"
     ensure_namespace "opendatahub"
     ensure_namespace "${WORKLOAD_NAMESPACE}"
   fi
@@ -381,12 +387,27 @@ run_flow() {
 
   CURRENT_STAGE="deploy-target"
   echo "[upgrade] Deploying target controllers"
+  UPGRADE_TARGET_ID="run-$(openssl rand -hex 12)"
   deploy_controllers_with_images "${resolved_mode}" "${TARGET_KF_IMAGE}" "${TARGET_ODH_IMAGE}" "${CERT_DIR}/target"
 
   CURRENT_STAGE="wait-post-upgrade"
+  echo "[upgrade] Waiting for both target controllers to reconcile every notebook"
+  local kf_namespace=kubeflow
+  if [[ "${resolved_mode}" == "openshift" ]]; then
+    kf_namespace=opendatahub
+  fi
+  local notebooks_csv="${RUNNING_NOTEBOOK_NAME},${AUTH_NOTEBOOK_NAME},${STOPPED_NOTEBOOK_NAME}"
+  wait_for_controller_reconciliation "${kf_namespace}" notebook-controller "${notebooks_csv}"
+  wait_for_controller_reconciliation opendatahub odh-notebook-controller "${notebooks_csv}"
+
+  # Wait for the StatefulSet controller to observe any target changes before
+  # checking pod identity. Readiness alone can still describe the old revision.
+  local notebook
+  for notebook in "${RUNNING_NOTEBOOK_NAME}" "${AUTH_NOTEBOOK_NAME}" "${STOPPED_NOTEBOOK_NAME}"; do
+    kubectl -n "${WORKLOAD_NAMESPACE}" rollout status "statefulset/${notebook}" --timeout=120s
+  done
+
   echo "[upgrade] Waiting for notebooks to settle after target rollout"
-  # Older baseline images may not create the separate egress policies. Wait for
-  # the target to reconcile existing Notebooks before capturing pod state.
   kubectl -n "${WORKLOAD_NAMESPACE}" wait --for=create --timeout=120s \
     "networkpolicy/${RUNNING_NOTEBOOK_NAME}-egress-np" \
     "networkpolicy/${AUTH_NOTEBOOK_NAME}-egress-np" \
@@ -414,7 +435,10 @@ run_flow() {
   fi
 }
 
-cleanup_owned_cert_dir() {
+cleanup() {
+  if [[ -n "${KIND_KUBECONFIG_DIR:-}" ]]; then
+    rm -rf "${KIND_KUBECONFIG_DIR}"
+  fi
   if [[ "${CERT_DIR_OWNED}" == "true" && -n "${CERT_DIR}" && -d "${CERT_DIR}" ]]; then
     rm -rf "${CERT_DIR}"
   fi
@@ -422,10 +446,13 @@ cleanup_owned_cert_dir() {
 
 main() {
   trap 'on_error "${LINENO}" "${BASH_COMMAND}"' ERR
-  trap cleanup_owned_cert_dir EXIT
+  trap cleanup EXIT
   local resolved_mode
   CURRENT_STAGE="detect-mode"
   resolved_mode="$(detect_mode)"
+  MODE="${resolved_mode}"
+  UPGRADE_TARGET_ID=""
+  command -v jq >/dev/null || { echo "Missing required dependency: jq" >&2; exit 1; }
   CURRENT_STAGE="resolve-targets"
   resolve_target_images "${resolved_mode}"
   CURRENT_STAGE="prepare-environment"

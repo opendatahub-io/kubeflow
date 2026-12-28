@@ -38,7 +38,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,6 +52,7 @@ jobs:
           INPUT_BASELINE_ODH_IMAGE: ${{ github.event.inputs.baseline_odh_image }}
           BASELINE_REF: ${{ github.base_ref || github.ref_name }}
         run: |
+          set -euo pipefail
           source ./components/testing/upgrade/ci-baselines.sh
           select_ci_baseline_images "${BASELINE_REF}" "${INPUT_BASELINE_KF_IMAGE}" "${INPUT_BASELINE_ODH_IMAGE}"
           printf 'BASELINE_KF_IMAGE=%s\nBASELINE_ODH_IMAGE=%s\n' \
@@ -74,13 +74,6 @@ jobs:
             exit 1
           fi
 
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Install Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -97,7 +90,6 @@ jobs:
         env:
           IMG: localhost/notebook-controller
           TAG: ${{ env.TAG }}
-          CACHE_IMAGE: ghcr.io/${{ github.repository }}/components/notebook-controller/build-cache
 
       - name: Build target ODH Notebook Controller image
         run: |
@@ -106,7 +98,6 @@ jobs:
         env:
           IMG: localhost/odh-notebook-controller
           TAG: ${{ env.TAG }}
-          CACHE_IMAGE: ghcr.io/${{ github.repository }}/components/odh-notebook-controller/build-cache
 
       - name: Install KinD
         run: ./components/testing/gh-actions/install_kind.sh

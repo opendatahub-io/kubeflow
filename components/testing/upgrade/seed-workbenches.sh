@@ -160,11 +160,11 @@ EOF
   # - stopped notebook: explicitly stopped
   ensure_notebook_started "${RUNNING_NOTEBOOK_NAME}" 60
   ensure_notebook_started "${AUTH_NOTEBOOK_NAME}" 60
-  ensure_notebook_stopped "${STOPPED_NOTEBOOK_NAME}" 60
+  # Only baseline seeding is allowed to repair the stopped annotation.
+  wait_for_notebook_statefulset_stopped "${STOPPED_NOTEBOOK_NAME}" 240 seed
 
   wait_for_notebook_statefulset_ready "${RUNNING_NOTEBOOK_NAME}" 240
   wait_for_notebook_statefulset_ready "${AUTH_NOTEBOOK_NAME}" 240
-  wait_for_notebook_statefulset_stopped "${STOPPED_NOTEBOOK_NAME}" 240
 }
 
 ensure_notebook_started() {
@@ -183,25 +183,6 @@ ensure_notebook_started() {
   done
 
   echo "Failed to ensure notebook/${notebook_name} is started" >&2
-  return 1
-}
-
-ensure_notebook_stopped() {
-  local notebook_name="$1"
-  local timeout_secs="${2:-60}"
-  local elapsed=0
-
-  while (( elapsed < timeout_secs )); do
-    if kubectl -n "${WORKLOAD_NAMESPACE}" patch notebook "${notebook_name}" \
-      --type=merge \
-      -p '{"metadata":{"annotations":{"kubeflow-resource-stopped":"true"}}}' >/dev/null 2>&1; then
-      return 0
-    fi
-    sleep 2
-    elapsed=$((elapsed + 2))
-  done
-
-  echo "Failed to ensure notebook/${notebook_name} is stopped" >&2
   return 1
 }
 
@@ -239,19 +220,22 @@ wait_for_notebook_statefulset_ready() {
 
 wait_for_notebook_statefulset_stopped() {
   local notebook_name="$1"
-  local timeout_secs="${2:-240}"
-  local elapsed=0
+  local timeout_secs="${2:-240}" phase="${3:-verify}"
+  local elapsed=0 spec_replicas stopped_annotation pod
 
   while (( elapsed < timeout_secs )); do
-    local spec_replicas
-    local stopped_annotation
-    spec_replicas="$(kubectl -n "${WORKLOAD_NAMESPACE}" get statefulset "${notebook_name}" -o jsonpath='{.spec.replicas}' 2>/dev/null || true)"
-    stopped_annotation="$(kubectl -n "${WORKLOAD_NAMESPACE}" get notebook "${notebook_name}" -o jsonpath='{.metadata.annotations.kubeflow-resource-stopped}' 2>/dev/null || true)"
-
-    if [[ "${spec_replicas}" == "0" \
-      && -n "${stopped_annotation}" \
-      && "${stopped_annotation}" != "${RECONCILIATION_LOCK_ANNOTATION}" ]]; then
-      if ! kubectl -n "${WORKLOAD_NAMESPACE}" get pod "${notebook_name}-0" >/dev/null 2>&1; then
+    stopped_annotation="$(kubectl -n "${WORKLOAD_NAMESPACE}" get notebook "${notebook_name}" \
+      -o jsonpath='{.metadata.annotations.kubeflow-resource-stopped}')" || return 1
+    if [[ -z "${stopped_annotation}" && "${phase}" == "seed" ]]; then
+      # If the controller removed its lock and cleared the annotation, retry
+      # the stop request. Never overwrite the transient lock itself.
+      kubectl -n "${WORKLOAD_NAMESPACE}" patch notebook "${notebook_name}" \
+        --type=merge -p '{"metadata":{"annotations":{"kubeflow-resource-stopped":"true"}}}' >/dev/null || return 1
+    elif [[ -n "${stopped_annotation}" && "${stopped_annotation}" != "${RECONCILIATION_LOCK_ANNOTATION}" ]]; then
+      spec_replicas="$(kubectl -n "${WORKLOAD_NAMESPACE}" get statefulset "${notebook_name}" \
+        --ignore-not-found -o jsonpath='{.spec.replicas}')" || return 1
+      pod="$(kubectl -n "${WORKLOAD_NAMESPACE}" get pod "${notebook_name}-0" --ignore-not-found -o name)" || return 1
+      if [[ "${spec_replicas}" == "0" && -z "${pod}" ]]; then
         return 0
       fi
     fi
