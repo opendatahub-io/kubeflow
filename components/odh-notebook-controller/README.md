@@ -250,6 +250,12 @@ for Notebook deletion.
 make e2e-test -e K8S_NAMESPACE=<YOUR_NAMESPACE> -e E2E_TEST_FLAGS="--skip-deletion=true"
 ```
 
+Konflux group testing uses `make run-ci-e2e-tests` instead. This wrapper
+**deletes and recreates the `odh-notebook-controller-system` project** before
+running the suite and deletes it again during cleanup. Use the wrapper only
+against a disposable test cluster. For an existing test project, use
+`make e2e-test` as shown above.
+
 ### Chaos validation (operator-chaos)
 
 This controller integrates
