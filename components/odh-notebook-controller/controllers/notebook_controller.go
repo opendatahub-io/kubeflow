@@ -560,6 +560,7 @@ func (r *OpenshiftNotebookReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		}
 	}
 
+	log.V(1).Info("Notebook reconciliation completed", "name", req.Name)
 	return ctrl.Result{}, nil
 }
 

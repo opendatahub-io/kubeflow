@@ -293,6 +293,7 @@ func (r *NotebookReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 	}
 
+	log.V(1).Info("Notebook reconciliation completed", "name", req.Name, "namespace", req.Namespace)
 	return ctrl.Result{}, nil
 }
 
