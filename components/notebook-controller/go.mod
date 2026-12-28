@@ -108,3 +108,7 @@ require (
 	sigs.k8s.io/structured-merge-diff/v6 v6.3.2-0.20260122202528-d9cc6641c482 // indirect
 	sigs.k8s.io/yaml v1.6.0 // indirect
 )
+
+// Keep the required version resolvable by consumers of this module: Go does
+// not apply this replacement when notebook-controller is a dependency.
+replace github.com/kubeflow/kubeflow/components/common => ../common
