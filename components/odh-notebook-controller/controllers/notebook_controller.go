@@ -175,7 +175,8 @@ func ReconciliationLockIsEnabled(meta metav1.ObjectMeta) bool {
 }
 
 // RemoveReconciliationLock waits until the image pull secret is mounted in the
-// notebook service account to remove the reconciliation lock annotation.
+// notebook service account to remove the reconciliation lock annotation. A stop
+// request that replaced the lock in the meantime is kept.
 func (r *OpenshiftNotebookReconciler) RemoveReconciliationLock(notebook *nbv1.Notebook,
 	ctx context.Context) error {
 	// Wait until the image pull secret is mounted in the notebook service
@@ -203,10 +204,30 @@ func (r *OpenshiftNotebookReconciler) RemoveReconciliationLock(notebook *nbv1.No
 		r.Log.Info("Failed to wait for image pull secret", "error", err)
 	}
 
-	// Remove the reconciliation lock annotation
-	patch := client.RawPatch(types.MergePatchType,
-		[]byte(`{"metadata":{"annotations":{"`+culler.STOP_ANNOTATION+`":null}}}`))
-	return r.Patch(ctx, notebook, patch)
+	// Remove the annotation only if it still holds the lock value. A stop
+	// request sets the same annotation and must not be lost if it arrives
+	// after this reconciliation has read the notebook.
+	annotationPath := "/metadata/annotations/" + culler.STOP_ANNOTATION
+	patch := client.RawPatch(types.JSONPatchType, []byte(
+		`[{"op":"test","path":"`+annotationPath+`","value":"`+AnnotationValueReconciliationLock+`"},`+
+			`{"op":"remove","path":"`+annotationPath+`"}]`))
+	err := r.Patch(ctx, notebook, patch)
+	if !apierrs.IsInvalid(err) {
+		return err
+	}
+
+	// The API server answers "invalid" to a failed test, but also to other
+	// rejected patches. Ignore the error only if the lock is really gone.
+	current := &nbv1.Notebook{}
+	if getErr := r.apiReader().Get(ctx, client.ObjectKeyFromObject(notebook), current); getErr != nil {
+		return client.IgnoreNotFound(getErr)
+	}
+	if ReconciliationLockIsEnabled(current.ObjectMeta) {
+		return err
+	}
+	r.Log.Info("Reconciliation lock was already replaced or removed",
+		"notebook", notebook.Name, "namespace", notebook.Namespace)
+	return nil
 }
 
 // Reconcile performs the reconciling of the Openshift objects for a Kubeflow

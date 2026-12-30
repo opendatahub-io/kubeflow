@@ -42,6 +42,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	nbv1 "github.com/kubeflow/kubeflow/components/notebook-controller/api/v1"
 	"github.com/kubeflow/kubeflow/components/notebook-controller/pkg/culler"
@@ -1445,6 +1446,88 @@ var _ = Describe("The Openshift Notebook controller", func() {
 				key := types.NamespacedName{Name: Name, Namespace: Namespace}
 				return cli.Get(ctx, key, notebook)
 			}, duration, interval).Should(HaveOccurred())
+		})
+	})
+
+	When("Removing the reconciliation lock", func() {
+		const Namespace = "default"
+
+		// setLock waits until the running controller has removed the initial
+		// lock and puts it back, returning the notebook as read with the lock.
+		setLock := func(name string) *nbv1.Notebook {
+			notebook := createNotebook(name, Namespace)
+			Expect(cli.Create(ctx, notebook)).To(Succeed())
+			key := client.ObjectKeyFromObject(notebook)
+			Eventually(func() (map[string]string, error) {
+				err := cli.Get(ctx, key, notebook)
+				return notebook.Annotations, err
+			}, duration, interval).ShouldNot(HaveKey(culler.STOP_ANNOTATION))
+
+			patch := client.RawPatch(types.MergePatchType, []byte(
+				`{"metadata":{"annotations":{"`+culler.STOP_ANNOTATION+`":"`+AnnotationValueReconciliationLock+`"}}}`))
+			Expect(cli.Patch(ctx, notebook, patch)).To(Succeed())
+			Expect(ReconciliationLockIsEnabled(notebook.ObjectMeta)).To(BeTrue())
+			return notebook
+		}
+
+		// reconcilerWithHook runs the hook when the reconciler reads the
+		// service account, which is after it has observed the lock.
+		reconcilerWithHook := func(hook func()) *OpenshiftNotebookReconciler {
+			base, err := client.NewWithWatch(cfg, client.Options{Scheme: cli.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			return &OpenshiftNotebookReconciler{
+				Log: logr.Discard(),
+				Client: interceptor.NewClient(base, interceptor.Funcs{
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey,
+						obj client.Object, opts ...client.GetOption) error {
+						if sa, ok := obj.(*corev1.ServiceAccount); ok {
+							hook()
+							sa.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "pull-secret"}}
+							return nil
+						}
+						return c.Get(ctx, key, obj, opts...)
+					},
+				}),
+			}
+		}
+
+		It("Should keep a stop request that replaced the lock", func() {
+			notebook := setLock("test-lock-stop-request")
+			defer func() { Expect(cli.Delete(ctx, notebook)).To(Succeed()) }()
+
+			reconciler := reconcilerWithHook(func() {
+				patch := client.RawPatch(types.MergePatchType,
+					[]byte(`{"metadata":{"annotations":{"`+culler.STOP_ANNOTATION+`":"true"}}}`))
+				Expect(cli.Patch(ctx, notebook.DeepCopy(), patch)).To(Succeed())
+			})
+			Expect(reconciler.RemoveReconciliationLock(notebook, ctx)).To(Succeed())
+
+			current := &nbv1.Notebook{}
+			Expect(cli.Get(ctx, client.ObjectKeyFromObject(notebook), current)).To(Succeed())
+			Expect(current.Annotations).To(HaveKeyWithValue(culler.STOP_ANNOTATION, "true"))
+		})
+
+		It("Should remove an unchanged lock", func() {
+			notebook := setLock("test-lock-unchanged")
+			defer func() { Expect(cli.Delete(ctx, notebook)).To(Succeed()) }()
+
+			Expect(reconcilerWithHook(func() {}).RemoveReconciliationLock(notebook, ctx)).To(Succeed())
+
+			current := &nbv1.Notebook{}
+			Expect(cli.Get(ctx, client.ObjectKeyFromObject(notebook), current)).To(Succeed())
+			Expect(current.Annotations).NotTo(HaveKey(culler.STOP_ANNOTATION))
+		})
+
+		It("Should accept that the lock is already gone", func() {
+			notebook := setLock("test-lock-gone")
+			defer func() { Expect(cli.Delete(ctx, notebook)).To(Succeed()) }()
+
+			reconciler := reconcilerWithHook(func() {
+				patch := client.RawPatch(types.MergePatchType,
+					[]byte(`{"metadata":{"annotations":{"`+culler.STOP_ANNOTATION+`":null}}}`))
+				Expect(cli.Patch(ctx, notebook.DeepCopy(), patch)).To(Succeed())
+			})
+			Expect(reconciler.RemoveReconciliationLock(notebook, ctx)).To(Succeed())
 		})
 	})
 
